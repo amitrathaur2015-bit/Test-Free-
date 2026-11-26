@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/router';
 import Navbar from '../../components/layout/Navbar';
-import { getSession, getDB } from '../../lib/store';
-import { getRooms, getRoomMessages, sendRoomMessage, getOnlineUsers, setUserOnline, getPrivateChat, sendPrivateMessage } from '../../lib/store-extended';
-import { MessageCircle, Users, Hash, Send, HelpCircle, Search, Circle, Bell, Smile, X, Lock, ChevronRight, MessageSquare, Wifi } from 'lucide-react';
+import { getSession, setSession as setStoredSession, getDB } from '../../lib/store';
+import { getRooms } from '../../lib/store-extended';
+import { supabase } from '../../lib/supabase';
+import { MessageCircle, Send, HelpCircle, Search, Smile, Lock, MessageSquare, AlertTriangle } from 'lucide-react';
 
 const EMOJI_LIST = ['👍','🎉','🔥','💯','❓','✅','📚','🤔','😊','👏','🙌','💡'];
+const ADMIN_EMAIL = 'amitrathaur2015@gmail.com';
 
 function formatTime(ts) {
   const d = new Date(ts);
@@ -17,86 +19,195 @@ function formatTime(ts) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
+function friendlyError(msg) {
+  const m = String(msg || '');
+  if (m.includes('CHAT_OFF')) return 'Chat abhi admin ne band kiya hua hai.';
+  if (m.includes('BLOCKED')) return 'Aapko chat se block kiya gaya hai.';
+  if (m.includes('LINK_NOT_ALLOWED')) return 'Link bhejna allowed nahi hai.';
+  if (m.includes('TOO_FAST')) return 'Thoda ruk kar message bhejiye.';
+  if (m.includes('BAD_LENGTH')) return 'Message khaali ya 500 akshar se lamba nahi hona chahiye.';
+  return 'Message nahi gaya. Dobara try kijiye.';
+}
+
+function mapRoomMsg(m) {
+  return {
+    id: m.id,
+    userId: m.user_id,
+    userName: m.name || 'User',
+    avatar: m.avatar || 'U',
+    text: m.body,
+    ts: new Date(m.created_at).getTime(),
+    isDoubt: !!m.is_doubt,
+    roomId: m.room_id,
+  };
+}
+
 export default function Community() {
   const router = useRouter();
   const [session, setSession] = useState(null);
   const [rooms, setRooms] = useState([]);
   const [activeRoom, setActiveRoom] = useState('general');
-  const [privateTarget, setPrivateTarget] = useState(null); // user obj for DM
-  const [messages, setMessages] = useState([]);
+  const [privateTarget, setPrivateTarget] = useState(null);
+  const [recent, setRecent] = useState([]);
+  const [dmMessages, setDmMessages] = useState([]);
   const [input, setInput] = useState('');
   const [isDoubt, setIsDoubt] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [allUsers, setAllUsers] = useState([]);
-  const [showOnline, setShowOnline] = useState(false);
   const [showEmoji, setShowEmoji] = useState(false);
   const [search, setSearch] = useState('');
   const [sending, setSending] = useState(false);
-  const [unread, setUnread] = useState({});
   const [dmSearch, setDmSearch] = useState('');
+  const [notice, setNotice] = useState('');
+  const [chatEnabled, setChatEnabled] = useState(true);
+  const [blocked, setBlocked] = useState(false);
   const messagesEndRef = useRef(null);
-  const pollRef = useRef(null);
   const inputRef = useRef(null);
-  const [notification, setNotification] = useState(null);
+  const loadDMRef = useRef(null);
 
   const scrollToBottom = () => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
 
-  const loadMessages = useCallback(() => {
-    if (privateTarget) {
-      const msgs = getPrivateChat(session?.id, privateTarget.id);
-      setMessages(msgs);
-    } else {
-      const msgs = getRoomMessages(activeRoom);
-      setMessages(msgs);
-    }
-  }, [activeRoom, privateTarget, session]);
+  // Login check
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      let user = null;
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        user = data && data.session ? data.session.user : null;
+      }
+      if (cancelled) return;
+      if (!user) { router.push('/auth/login?next=/community'); return; }
 
-  const loadOnline = useCallback(() => {
-    const users = getOnlineUsers();
-    setOnlineUsers(users);
+      let s = getSession();
+      if (!s || s.id !== user.id) {
+        const name = (user.user_metadata && user.user_metadata.name) || (user.email ? user.email.split('@')[0] : 'Student');
+        s = {
+          id: user.id,
+          name,
+          email: user.email,
+          role: user.email === ADMIN_EMAIL ? 'admin' : 'user',
+          avatar: name[0].toUpperCase(),
+        };
+        setStoredSession(s);
+      }
+      setSession(s);
+      setRooms(getRooms());
+      const db = getDB();
+      setAllUsers((db.users || []).filter(u => typeof u.id === 'string' && u.id.length > 10 && u.id !== s.id));
+    })();
+    return () => { cancelled = true; };
   }, []);
 
-  useEffect(() => {
-    const s = getSession();
-    if (!s) { router.push('/auth/login'); return; }
-    setSession(s);
-    setRooms(getRooms());
-    setUserOnline(s.id, s.name, s.avatar);
-    const db = getDB();
-    setAllUsers(db.users.filter(u => u.id !== s.id && u.role !== 'admin'));
-    const heartbeat = setInterval(() => setUserOnline(s.id, s.name, s.avatar), 30000);
-    return () => clearInterval(heartbeat);
+  const loadStatus = useCallback(async (uid) => {
+    if (!supabase) return;
+    const [st, bl] = await Promise.all([
+      supabase.from('settings').select('value').eq('key', 'chat_enabled').maybeSingle(),
+      supabase.from('blocked_users').select('user_id').eq('user_id', uid).maybeSingle(),
+    ]);
+    setChatEnabled(!(st && st.data && st.data.value === 'false'));
+    setBlocked(!!(bl && bl.data));
   }, []);
 
+  const loadRecent = useCallback(async () => {
+    if (!supabase) return;
+    const { data, error } = await supabase.from('messages').select('*').order('id', { ascending: false }).limit(300);
+    if (error || !data) return;
+    setRecent(data.slice().reverse().map(mapRoomMsg));
+  }, []);
+
+  const loadDM = useCallback(async () => {
+    if (!supabase || !session || !privateTarget) return;
+    const a = session.id;
+    const b = privateTarget.id;
+    const { data, error } = await supabase.from('dm_messages').select('*')
+      .or(`and(from_user.eq.${a},to_user.eq.${b}),and(from_user.eq.${b},to_user.eq.${a})`)
+      .order('id', { ascending: false }).limit(200);
+    if (error || !data) return;
+    setDmMessages(data.slice().reverse().map(m => ({
+      id: m.id,
+      userId: m.from_user,
+      userName: m.from_user === a ? session.name : privateTarget.name,
+      avatar: m.from_user === a ? session.avatar : privateTarget.avatar,
+      text: m.body,
+      ts: new Date(m.created_at).getTime(),
+      isDoubt: false,
+    })));
+  }, [session, privateTarget]);
+
+  loadDMRef.current = loadDM;
+
+  // Realtime + presence
   useEffect(() => {
-    if (!session) return;
-    loadMessages();
-    loadOnline();
-    pollRef.current = setInterval(() => {
-      loadMessages();
-      loadOnline();
-    }, 3000);
-    return () => clearInterval(pollRef.current);
-  }, [loadMessages, loadOnline, session]);
+    if (!session || !supabase) return;
+    loadRecent();
+    loadStatus(session.id);
+
+    const ch = supabase.channel('community-db')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, () => loadRecent())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'dm_messages' }, () => {
+        if (loadDMRef.current) loadDMRef.current();
+      })
+      .subscribe();
+
+    const pc = supabase.channel('community-online', { config: { presence: { key: session.id } } });
+    pc.on('presence', { event: 'sync' }, () => {
+      const state = pc.presenceState();
+      setOnlineUsers(Object.keys(state).map(k => {
+        const p = (state[k] && state[k][0]) || {};
+        return { userId: k, userName: p.name || 'User', avatar: p.avatar || 'U' };
+      }));
+    }).subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') await pc.track({ name: session.name, avatar: session.avatar });
+    });
+
+    const poll = setInterval(() => { loadRecent(); loadStatus(session.id); }, 8000);
+
+    return () => {
+      clearInterval(poll);
+      supabase.removeChannel(ch);
+      supabase.removeChannel(pc);
+    };
+  }, [session]);
+
+  // DM load
+  useEffect(() => {
+    if (!session || !privateTarget) { setDmMessages([]); return; }
+    loadDM();
+    const t = setInterval(loadDM, 5000);
+    return () => clearInterval(t);
+  }, [session, privateTarget, loadDM]);
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(''), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const messages = privateTarget ? dmMessages : recent.filter(m => m.roomId === activeRoom);
+
+  useEffect(() => { scrollToBottom(); }, [messages.length, activeRoom, privateTarget]);
+
+  const canSend = (chatEnabled || (session && session.role === 'admin')) && !blocked;
 
   const sendMessage = async () => {
-    if (!input.trim() || !session || sending) return;
+    if (!input.trim() || !session || sending || !supabase || !canSend) return;
     setSending(true);
+    setNotice('');
     const text = input.trim();
-    setInput('');
-
+    let error = null;
     if (privateTarget) {
-      sendPrivateMessage(session.id, session.name, session.avatar, privateTarget.id, text);
+      const res = await supabase.from('dm_messages').insert({ from_user: session.id, to_user: privateTarget.id, body: text });
+      error = res.error;
     } else {
-      sendRoomMessage(activeRoom, session.id, session.name, session.avatar, text, isDoubt);
-      if (isDoubt) setIsDoubt(false);
+      const res = await supabase.from('messages').insert({ user_id: session.id, room_id: activeRoom, body: text, is_doubt: isDoubt });
+      error = res.error;
     }
-    loadMessages();
     setSending(false);
+    if (error) { setNotice(friendlyError(error.message)); return; }
+    setInput('');
+    if (isDoubt) setIsDoubt(false);
+    if (privateTarget) loadDM(); else loadRecent();
     setTimeout(scrollToBottom, 100);
   };
 
@@ -112,7 +223,7 @@ export default function Community() {
 
   const openDM = (user) => {
     setPrivateTarget(user);
-    setActiveRoom(null);
+    setSearch('');
   };
 
   const filteredMessages = search
@@ -124,25 +235,17 @@ export default function Community() {
     : rooms.find(r => r.id === activeRoom);
 
   const isOnline = (userId) => onlineUsers.some(u => u.userId === userId);
+  const doubtCount = recent.filter(m => m.roomId === 'doubts' && m.isDoubt).length;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="bg-slate-50 flex flex-col" style={{ height: '100dvh' }}>
       <Navbar />
 
-      {/* Notification toast */}
-      {notification && (
-        <div className="fixed top-20 right-4 z-50 bg-indigo-600 text-white px-4 py-3 rounded-xl shadow-lg text-sm font-medium flex items-center gap-2 animate-bounce">
-          <Bell size={15} /> {notification}
-        </div>
-      )}
+      <div className="flex-1 min-h-0 flex max-w-7xl mx-auto w-full px-2 sm:px-4 py-3 gap-4">
 
-      <div className="flex-1 flex max-w-7xl mx-auto w-full px-4 py-4 gap-4" style={{ height: 'calc(100vh - 80px)' }}>
-
-        {/* Left Sidebar */}
-        <div className="w-64 flex-shrink-0 flex flex-col gap-3">
-
-          {/* Rooms */}
-          <div className="card flex-1 p-0 overflow-hidden flex flex-col">
+        {/* Left Sidebar (desktop) */}
+        <div className="w-64 flex-shrink-0 hidden md:flex flex-col gap-3 min-h-0">
+          <div className="card flex-1 p-0 overflow-hidden flex flex-col min-h-0">
             <div className="px-4 py-3 border-b border-gray-100">
               <h2 className="font-display font-bold text-sm text-gray-900 flex items-center gap-2">
                 <MessageCircle size={15} className="text-indigo-500" /> Topic Rooms
@@ -150,12 +253,12 @@ export default function Community() {
             </div>
             <div className="flex-1 overflow-y-auto">
               {rooms.map(room => {
-                const msgs = getRoomMessages(room.id);
-                const lastMsg = msgs[msgs.length - 1];
+                const roomMsgs = recent.filter(m => m.roomId === room.id);
+                const lastMsg = roomMsgs[roomMsgs.length - 1];
                 const isActive = activeRoom === room.id && !privateTarget;
                 return (
                   <button key={room.id} onClick={() => switchRoom(room.id)}
-                    className={`w-full text-left px-4 py-3 border-b border-gray-50 last:border-0 transition-colors flex items-start gap-3 hover:bg-indigo-50 group
+                    className={`w-full text-left px-4 py-3 border-b border-gray-50 last:border-0 transition-colors flex items-start gap-3 hover:bg-indigo-50
                       ${isActive ? 'bg-indigo-50 border-l-2 border-l-indigo-500' : ''}`}>
                     <span className="text-lg shrink-0">{room.icon}</span>
                     <div className="flex-1 min-w-0">
@@ -171,9 +274,8 @@ export default function Community() {
             </div>
           </div>
 
-          {/* Direct Messages */}
           <div className="card p-0 overflow-hidden" style={{ maxHeight: '260px' }}>
-            <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
+            <div className="px-4 py-3 border-b border-gray-100">
               <h2 className="font-display font-bold text-xs text-gray-900 flex items-center gap-1.5">
                 <Lock size={13} className="text-indigo-500" /> Direct Messages
               </h2>
@@ -198,46 +300,78 @@ export default function Community() {
                   </div>
                 </button>
               ))}
+              {allUsers.length === 0 && <p className="text-xs text-gray-400 text-center py-4">Abhi koi aur user nahi</p>}
             </div>
           </div>
         </div>
 
         {/* Main Chat Area */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="card flex-1 flex flex-col p-0 overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 gap-2">
 
-            {/* Chat Header */}
-            <div className="px-5 py-3 border-b border-gray-100 flex items-center justify-between bg-white">
-              <div className="flex items-center gap-3">
+          {/* Mobile room / DM picker */}
+          <div className="md:hidden flex flex-col gap-2">
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {rooms.map(room => {
+                const isActive = activeRoom === room.id && !privateTarget;
+                return (
+                  <button key={room.id} onClick={() => switchRoom(room.id)}
+                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors
+                      ${isActive ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-gray-600 border-gray-200'}`}>
+                    {room.icon} {room.name}
+                  </button>
+                );
+              })}
+            </div>
+            <select value={privateTarget ? privateTarget.id : ''}
+              onChange={e => {
+                const u = allUsers.find(x => x.id === e.target.value);
+                if (u) openDM(u); else switchRoom(activeRoom || 'general');
+              }}
+              className="border border-gray-200 rounded-xl px-3 py-2 text-xs text-gray-700 bg-white">
+              <option value="">💬 Direct message...</option>
+              {allUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+          </div>
+
+          <div className="card flex-1 min-h-0 flex flex-col p-0 overflow-hidden">
+
+            {/* Header */}
+            <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between bg-white gap-2">
+              <div className="flex items-center gap-3 min-w-0">
                 <span className="text-xl">{currentRoomInfo?.icon || '💬'}</span>
-                <div>
-                  <h2 className="font-display font-bold text-base text-gray-900">{currentRoomInfo?.name}</h2>
-                  <p className="text-xs text-gray-400">{currentRoomInfo?.description}</p>
+                <div className="min-w-0">
+                  <h2 className="font-display font-bold text-base text-gray-900 truncate">{currentRoomInfo?.name}</h2>
+                  <p className="text-xs text-gray-400 truncate">{currentRoomInfo?.description}</p>
                 </div>
-                {privateTarget && isOnline(privateTarget.id) && (
-                  <span className="flex items-center gap-1 text-xs text-green-600 bg-green-50 px-2 py-0.5 rounded-full">
-                    <span className="w-1.5 h-1.5 bg-green-500 rounded-full" /> Online
-                  </span>
-                )}
               </div>
-              <div className="flex items-center gap-2">
-                {/* Search messages */}
-                <div className="relative">
+              <div className="flex items-center gap-2 shrink-0">
+                <div className="relative hidden sm:block">
                   <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400" />
                   <input value={search} onChange={e => setSearch(e.target.value)}
                     className="pl-7 pr-3 py-1.5 border border-gray-200 rounded-xl text-xs focus:outline-none focus:border-indigo-300 w-32"
                     placeholder="Search..." />
                 </div>
-                <button onClick={() => setShowOnline(!showOnline)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 border border-green-100 rounded-xl text-xs text-green-700 font-semibold">
+                <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 border border-green-100 rounded-xl text-xs text-green-700 font-semibold">
                   <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
                   {onlineUsers.length} online
-                </button>
+                </div>
               </div>
             </div>
 
+            {/* Status banners */}
+            {blocked && (
+              <div className="bg-red-50 border-b border-red-100 text-red-700 text-xs px-4 py-2 flex items-center gap-2">
+                <AlertTriangle size={13} /> Aapko chat se block kiya gaya hai. Aap padh sakte hain, message nahi bhej sakte.
+              </div>
+            )}
+            {!blocked && !chatEnabled && (
+              <div className="bg-amber-50 border-b border-amber-100 text-amber-800 text-xs px-4 py-2 flex items-center gap-2">
+                <AlertTriangle size={13} /> Chat abhi admin ne band kiya hua hai. Aap padh sakte hain, message nahi bhej sakte.
+              </div>
+            )}
+
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-1" style={{ minHeight: 0 }}>
+            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1" style={{ minHeight: 0 }}>
               {filteredMessages.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-gray-400">
                   <MessageSquare size={40} className="mb-3 opacity-30" />
@@ -256,14 +390,14 @@ export default function Community() {
                         </div>
                       ) : !isMe ? <div className="w-8 shrink-0" /> : null}
 
-                      <div className={`max-w-xs lg:max-w-md ${isMe ? 'items-end' : 'items-start'} flex flex-col`}>
+                      <div className={`max-w-[80%] md:max-w-md ${isMe ? 'items-end' : 'items-start'} flex flex-col`}>
                         {showAvatar && !isMe && (
                           <div className="flex items-center gap-2 mb-1">
                             <span className="text-xs font-semibold text-gray-700">{m.userName}</span>
                             {m.isDoubt && <span className="text-xs bg-amber-100 text-amber-700 px-1.5 py-0.5 rounded-full font-medium">❓ Doubt</span>}
                           </div>
                         )}
-                        <div className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed
+                        <div className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed break-words
                           ${isMe
                             ? 'bg-indigo-600 text-white rounded-br-md'
                             : m.isDoubt
@@ -280,8 +414,11 @@ export default function Community() {
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Input area */}
-            <div className="border-t border-gray-100 px-4 py-3 bg-white">
+            {/* Input */}
+            <div className="border-t border-gray-100 px-3 py-3 bg-white">
+              {notice && (
+                <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-3 py-2 mb-2 text-xs">{notice}</div>
+              )}
               {!privateTarget && (
                 <div className="flex items-center gap-2 mb-2">
                   <button onClick={() => setIsDoubt(!isDoubt)}
@@ -289,7 +426,6 @@ export default function Community() {
                       ${isDoubt ? 'bg-amber-100 text-amber-700 border border-amber-200' : 'bg-gray-100 text-gray-500 hover:bg-amber-50'}`}>
                     <HelpCircle size={12} /> {isDoubt ? 'Posting as Doubt ✓' : 'Mark as Doubt?'}
                   </button>
-                  <span className="text-xs text-gray-400">Tag your message as a doubt for faster help</span>
                 </div>
               )}
               <div className="flex items-end gap-2">
@@ -300,11 +436,12 @@ export default function Community() {
                     onChange={e => setInput(e.target.value)}
                     onKeyDown={handleKeyDown}
                     rows={1}
-                    placeholder={privateTarget ? `Message ${privateTarget.name}...` : `Message ${currentRoomInfo?.name || ''}...`}
-                    className="w-full px-4 py-2.5 text-sm focus:outline-none resize-none leading-relaxed"
+                    disabled={!canSend}
+                    maxLength={500}
+                    placeholder={!canSend ? 'Abhi message nahi bhej sakte' : privateTarget ? `Message ${privateTarget.name}...` : `Message ${currentRoomInfo?.name || ''}...`}
+                    className="w-full px-4 py-2.5 text-sm focus:outline-none resize-none leading-relaxed disabled:bg-gray-50"
                     style={{ maxHeight: '120px', overflowY: 'auto' }}
                   />
-                  {/* Emoji picker */}
                   <div className="flex items-center gap-1 px-3 pb-2">
                     <div className="relative">
                       <button onClick={() => setShowEmoji(!showEmoji)} className="text-gray-400 hover:text-indigo-500 transition-colors">
@@ -321,19 +458,19 @@ export default function Community() {
                     </div>
                   </div>
                 </div>
-                <button onClick={sendMessage} disabled={!input.trim() || sending}
+                <button onClick={sendMessage} disabled={!input.trim() || sending || !canSend}
                   className="w-10 h-10 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center transition-all flex-shrink-0">
                   <Send size={16} />
                 </button>
               </div>
-              <p className="text-xs text-gray-400 mt-1.5 px-1">Enter to send • Shift+Enter for new line</p>
+              <p className="text-xs text-gray-400 mt-1.5 px-1">Links allowed nahi hain • Max 500 akshar</p>
             </div>
           </div>
         </div>
 
         {/* Right Sidebar — Online Users */}
-        <div className="w-52 flex-shrink-0 hidden lg:flex flex-col gap-3">
-          <div className="card flex-1 p-0 overflow-hidden flex flex-col">
+        <div className="w-52 flex-shrink-0 hidden lg:flex flex-col gap-3 min-h-0">
+          <div className="card flex-1 p-0 overflow-hidden flex flex-col min-h-0">
             <div className="px-4 py-3 border-b border-gray-100 flex items-center gap-2">
               <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
               <h2 className="font-display font-bold text-xs text-gray-900">Online Now ({onlineUsers.length})</h2>
@@ -349,23 +486,18 @@ export default function Community() {
                       <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 bg-green-500 rounded-full border-2 border-white" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-gray-800 truncate">{u.userName === session?.name ? 'You' : u.userName}</p>
+                      <p className="text-xs font-medium text-gray-800 truncate">{u.userId === session?.id ? 'You' : u.userName}</p>
                       <p className="text-xs text-green-600">Active</p>
                     </div>
                   </div>
                 ))
               )}
             </div>
-
-            {/* Doubt Zone quick stats */}
             <div className="border-t border-gray-100 px-4 py-3 bg-amber-50">
               <p className="text-xs font-semibold text-amber-800 mb-1.5 flex items-center gap-1">
                 <HelpCircle size={12} /> Doubt Zone
               </p>
-              {(() => {
-                const doubts = getRoomMessages('doubts').filter(m => m.isDoubt);
-                return <p className="text-xs text-amber-600">{doubts.length} doubt{doubts.length !== 1 ? 's' : ''} posted</p>;
-              })()}
+              <p className="text-xs text-amber-600">{doubtCount} doubt{doubtCount !== 1 ? 's' : ''} posted</p>
               <button onClick={() => switchRoom('doubts')} className="mt-2 text-xs text-amber-700 font-semibold hover:underline">
                 Go to Doubt Zone →
               </button>
