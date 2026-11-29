@@ -3,9 +3,10 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { getSession, clearSession, getNotifications, getLiveOnlineCount } from '../../lib/store';
 import { supabase } from '../../lib/supabase';
-import { Menu, X, LogOut, Shield, Bell, MessageCircle, Briefcase, ChevronDown } from 'lucide-react';
+import { Menu, X, LogOut, Shield, Bell, MessageCircle, Briefcase, ChevronDown, Moon, Sun } from 'lucide-react';
 
 const SEEN_KEY = 'testfree_notif_seen';
+const THEME_KEY = 'testfree_theme';
 
 function readSeen() {
   try { return parseInt(localStorage.getItem(SEEN_KEY) || '0', 10) || 0; } catch { return 0; }
@@ -20,9 +21,21 @@ export default function Navbar() {
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [onlineCount, setOnlineCount] = useState(0);
+  const [dark, setDark] = useState(false);
   const notifRef = useRef(null);
   const moreRef = useRef(null);
   const router = useRouter();
+
+  useEffect(() => {
+    try { setDark(localStorage.getItem(THEME_KEY) === 'dark'); } catch (e) {}
+  }, []);
+
+  const toggleTheme = () => {
+    const next = !dark;
+    setDark(next);
+    try { localStorage.setItem(THEME_KEY, next ? 'dark' : 'light'); } catch (e) {}
+    document.documentElement.classList.toggle('dark', next);
+  };
 
   const loadAnnouncements = useCallback(async (s) => {
     if (!supabase || !s) { setAnnouncements([]); return; }
@@ -175,12 +188,18 @@ export default function Navbar() {
             )}
           </div>
 
-          {/* Right side */}
+          {/* Right side (desktop) */}
           <div className="hidden md:flex items-center gap-2 ml-auto">
             <div className="flex items-center gap-1.5 text-xs text-green-700 bg-green-50 border border-green-100 px-2.5 py-1 rounded-full">
               <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
               {onlineCount} online
             </div>
+
+            <button onClick={toggleTheme}
+              className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all"
+              title={dark ? 'Day mode' : 'Night mode'}>
+              {dark ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
 
             {session ? (
               <>
@@ -257,14 +276,21 @@ export default function Navbar() {
             )}
           </div>
 
-          {/* Mobile hamburger */}
-          <button onClick={() => setMenuOpen(!menuOpen)}
-            className="md:hidden relative p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors ml-auto">
-            {menuOpen ? <X size={20} /> : <Menu size={20} />}
-            {!menuOpen && unread > 0 && (
-              <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white" />
-            )}
-          </button>
+          {/* Mobile: theme toggle + hamburger */}
+          <div className="md:hidden ml-auto flex items-center gap-1">
+            <button onClick={toggleTheme}
+              className="p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors"
+              title={dark ? 'Day mode' : 'Night mode'}>
+              {dark ? <Sun size={20} /> : <Moon size={20} />}
+            </button>
+            <button onClick={() => setMenuOpen(!menuOpen)}
+              className="relative p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors">
+              {menuOpen ? <X size={20} /> : <Menu size={20} />}
+              {!menuOpen && unread > 0 && (
+                <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Mobile Menu */}
