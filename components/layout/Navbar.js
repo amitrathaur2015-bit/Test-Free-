@@ -1,14 +1,22 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { getSession, clearSession, getNotifications, getLiveOnlineCount } from '../../lib/store';
 import { supabase } from '../../lib/supabase';
 import { Menu, X, LogOut, Shield, Bell, MessageCircle, Briefcase, ChevronDown } from 'lucide-react';
 
+const SEEN_KEY = 'testfree_notif_seen';
+
+function readSeen() {
+  try { return parseInt(localStorage.getItem(SEEN_KEY) || '0', 10) || 0; } catch { return 0; }
+}
+
 export default function Navbar() {
   const [session, setSession] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifs, setNotifs] = useState([]);
+  const [announcements, setAnnouncements] = useState([]);
+  const [seenId, setSeenId] = useState(0);
   const [showNotifs, setShowNotifs] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const [onlineCount, setOnlineCount] = useState(0);
@@ -16,14 +24,50 @@ export default function Navbar() {
   const moreRef = useRef(null);
   const router = useRouter();
 
+  const loadAnnouncements = useCallback(async (s) => {
+    if (!supabase || !s) { setAnnouncements([]); return; }
+    const { data, error } = await supabase.from('announcements').select('*').order('id', { ascending: false }).limit(30);
+    if (error || !data) return;
+    const role = s.role === 'admin' ? 'admin' : 'user';
+    setAnnouncements(
+      data
+        .filter(a => a.target_role === 'all' || a.target_role === role)
+        .map(a => ({
+          aid: a.id,
+          title: a.title,
+          msg: a.body,
+          time: new Date(a.sent_at).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+        }))
+    );
+  }, []);
+
   useEffect(() => {
     const s = getSession();
     setSession(s);
-    if (s) setNotifs(getNotifications(s.id));
+    setSeenId(readSeen());
+    if (s) {
+      setNotifs((getNotifications(s.id) || []).filter(n => n.type !== 'info'));
+      loadAnnouncements(s);
+    } else {
+      setNotifs([]);
+      setAnnouncements([]);
+    }
     setOnlineCount(getLiveOnlineCount());
     const interval = setInterval(() => setOnlineCount(getLiveOnlineCount()), 20000);
     return () => clearInterval(interval);
   }, [router.pathname]);
+
+  useEffect(() => {
+    if (!session || !supabase) return;
+    const ch = supabase.channel('navbar-announcements')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => loadAnnouncements(session))
+      .subscribe();
+    const t = setInterval(() => loadAnnouncements(session), 60000);
+    return () => {
+      clearInterval(t);
+      supabase.removeChannel(ch);
+    };
+  }, [session]);
 
   useEffect(() => {
     const handler = (e) => {
@@ -33,6 +77,20 @@ export default function Navbar() {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
+
+  const unread = announcements.filter(a => a.aid > seenId).length;
+
+  const markSeen = () => {
+    const maxId = announcements.reduce((m, a) => Math.max(m, a.aid), 0);
+    try { localStorage.setItem(SEEN_KEY, String(maxId)); } catch {}
+    setSeenId(maxId);
+  };
+
+  const toggleBell = () => {
+    const next = !showNotifs;
+    setShowNotifs(next);
+    if (next) markSeen();
+  };
 
   const handleLogout = async () => {
     if (supabase) {
@@ -89,7 +147,6 @@ export default function Navbar() {
                   Dashboard
                 </Link>
 
-                {/* More dropdown */}
                 <div className="relative" ref={moreRef}>
                   <button
                     onClick={() => setShowMore(!showMore)}
@@ -120,7 +177,6 @@ export default function Navbar() {
 
           {/* Right side */}
           <div className="hidden md:flex items-center gap-2 ml-auto">
-            {/* Online badge */}
             <div className="flex items-center gap-1.5 text-xs text-green-700 bg-green-50 border border-green-100 px-2.5 py-1 rounded-full">
               <span className="w-1.5 h-1.5 bg-green-500 rounded-full animate-pulse" />
               {onlineCount} online
@@ -128,7 +184,6 @@ export default function Navbar() {
 
             {session ? (
               <>
-                {/* Admin Panel Button - always visible for admin */}
                 {session.role === 'admin' && (
                   <Link href="/admin2"
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-bold hover:bg-purple-700 transition-colors">
@@ -138,12 +193,12 @@ export default function Navbar() {
 
                 {/* Notifications */}
                 <div className="relative" ref={notifRef}>
-                  <button onClick={() => setShowNotifs(!showNotifs)}
+                  <button onClick={toggleBell}
                     className="relative p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-all">
                     <Bell size={16} />
-                    {notifs.length > 0 && (
+                    {unread > 0 && (
                       <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-red-500 text-white text-xs rounded-full flex items-center justify-center font-bold leading-none">
-                        {notifs.length}
+                        {unread > 9 ? '9+' : unread}
                       </span>
                     )}
                   </button>
@@ -151,11 +206,21 @@ export default function Navbar() {
                     <div className="absolute right-0 top-10 w-72 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 overflow-hidden">
                       <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
                         <span className="font-semibold text-sm text-gray-900">Notifications</span>
-                        <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">{notifs.length} new</span>
+                        <Link href="/notifications" onClick={() => setShowNotifs(false)} className="text-xs text-indigo-600 font-medium hover:underline">View all</Link>
                       </div>
-                      <div className="max-h-56 overflow-y-auto">
+                      <div className="max-h-64 overflow-y-auto">
+                        {announcements.length === 0 && notifs.length === 0 && (
+                          <p className="px-4 py-6 text-sm text-gray-400 text-center">Abhi koi notification nahi</p>
+                        )}
+                        {announcements.map(a => (
+                          <div key={`a-${a.aid}`} className="px-4 py-3 border-b border-gray-50 last:border-0 hover:bg-gray-50 transition-colors">
+                            <p className="text-sm font-semibold text-gray-900">📢 {a.title}</p>
+                            <p className="text-xs text-gray-600 mt-0.5 line-clamp-2">{a.msg}</p>
+                            <p className="text-xs text-gray-400 mt-0.5">{a.time}</p>
+                          </div>
+                        ))}
                         {notifs.map(n => (
-                          <div key={n.id} className="px-4 py-3 border-b border-gray-50 last:border-0 hover:bg-gray-50 transition-colors">
+                          <div key={`n-${n.id}`} className="px-4 py-3 border-b border-gray-50 last:border-0 hover:bg-gray-50 transition-colors">
                             <p className="text-sm text-gray-800">{n.msg}</p>
                             <p className="text-xs text-gray-400 mt-0.5">{n.time}</p>
                           </div>
@@ -165,7 +230,6 @@ export default function Navbar() {
                   )}
                 </div>
 
-                {/* User avatar */}
                 <Link href="/profile"
                   className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition-colors">
                   <div className="w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-white text-xs font-bold">
@@ -195,8 +259,11 @@ export default function Navbar() {
 
           {/* Mobile hamburger */}
           <button onClick={() => setMenuOpen(!menuOpen)}
-            className="md:hidden p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors ml-auto">
+            className="md:hidden relative p-2 rounded-lg text-gray-500 hover:bg-gray-100 transition-colors ml-auto">
             {menuOpen ? <X size={20} /> : <Menu size={20} />}
+            {!menuOpen && unread > 0 && (
+              <span className="absolute top-1 right-1 w-2.5 h-2.5 bg-red-500 rounded-full border-2 border-white" />
+            )}
           </button>
         </div>
 
@@ -227,6 +294,15 @@ export default function Navbar() {
             {session ? (
               <>
                 <div className="h-px bg-gray-100 my-1" />
+                <Link href="/notifications" onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg transition-all">
+                  🔔 Notifications
+                  {unread > 0 && (
+                    <span className="ml-auto min-w-5 h-5 px-1.5 bg-red-500 text-white text-xs rounded-full flex items-center justify-center font-bold">
+                      {unread > 9 ? '9+' : unread}
+                    </span>
+                  )}
+                </Link>
                 <Link href="/dashboard" onClick={() => setMenuOpen(false)}
                   className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-indigo-50 hover:text-indigo-600 rounded-lg transition-all">
                   📊 Dashboard
