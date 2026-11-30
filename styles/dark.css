@@ -89,3 +89,5 @@ html.dark .input-field {
 }
 html.dark input::placeholder,
 html.dark textarea::placeholder { color: #64748b !important; }
+/* home page ka halka gradient background night mode mein dark */
+html.dark .from-slate-50 { background-image: none !important; background-color: #0b1020 !important; }
