@@ -91,3 +91,6 @@ html.dark input::placeholder,
 html.dark textarea::placeholder { color: #64748b !important; }
 /* home page ka halka gradient background night mode mein dark */
 html.dark .from-slate-50 { background-image: none !important; background-color: #0b1020 !important; }
+/* subtitle aur chhota text night mode mein zyada saaf */
+html.dark .text-gray-500 { color: #c0cbe0 !important; }
+html.dark .text-gray-400 { color: #a3b0cb !important; }
