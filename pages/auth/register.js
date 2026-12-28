@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/router';
 import { setSession } from '../../lib/store';
 import { supabase } from '../../lib/supabase';
-import { BookOpen, Eye, EyeOff, UserPlus, Check } from 'lucide-react';
+import { BookOpen, Eye, EyeOff, UserPlus } from 'lucide-react';
 
 export default function Register() {
   const [form, setForm] = useState({ name: '', email: '', password: '', confirm: '' });
@@ -12,6 +12,8 @@ export default function Register() {
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
 
   const handleSubmit = async () => {
     setError('');
@@ -24,7 +26,7 @@ export default function Register() {
     const { data, error: err } = await supabase.auth.signUp({
       email: form.email.trim().toLowerCase(),
       password: form.password,
-      options: { data: { name: form.name.trim() } },
+      options: { data: { name: form.name.trim(), ref: router.query.ref || '' } },
     });
     setLoading(false);
     if (err) {
@@ -34,13 +36,12 @@ export default function Register() {
     if (data && data.session && data.user) {
       const name = form.name.trim();
       setSession({ id: data.user.id, name, email: data.user.email, role: 'user', avatar: name[0].toUpperCase() });
-      router.push('/dashboard');
+      const next = typeof router.query.next === 'string' ? router.query.next : '';
+      router.push(next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard');
     } else {
       setInfo('Account created. Please check your email to confirm, then sign in.');
     }
   };
-
-  const perks = ['Free quizzes across 8+ topics', 'Track your scores & progress', 'Dashboard with activity history'];
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-purple-50 flex items-center justify-center p-4">
@@ -56,39 +57,25 @@ export default function Register() {
         </div>
 
         <div className="card shadow-xl border-0">
-          <h1 className="font-display font-bold text-xl text-gray-900 mb-2">Join TestFree</h1>
-          <ul className="space-y-1 mb-5">
-            {perks.map(p => (
-              <li key={p} className="flex items-center gap-2 text-sm text-gray-500">
-                <Check size={14} className="text-green-500 shrink-0" />{p}
-              </li>
-            ))}
-          </ul>
+          <h1 className="font-display font-bold text-xl text-gray-900 mb-5">Join TestFree</h1>
 
-          {error && (
-            <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-3 mb-4 text-sm">{error}</div>
-          )}
-          {info && (
-            <div className="bg-green-50 border border-green-200 text-green-700 rounded-xl p-3 mb-4 text-sm">{info}</div>
-          )}
+          {error && <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-3 mb-4 text-sm">{error}</div>}
+          {info && <div className="bg-green-50 border border-green-200 text-green-700 rounded-xl p-3 mb-4 text-sm">{info}</div>}
 
           <div className="space-y-4">
             <div>
               <label className="label">Full name</label>
-              <input type="text" className="input-field" placeholder="Your name"
-                value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+              <input type="text" className="input-field" placeholder="Your name" value={form.name} onChange={set('name')} />
             </div>
             <div>
               <label className="label">Email address</label>
-              <input type="email" className="input-field" placeholder="you@example.com"
-                value={form.email} onChange={e => setForm({ ...form, email: e.target.value })} />
+              <input type="email" className="input-field" placeholder="you@example.com" value={form.email} onChange={set('email')} />
             </div>
             <div>
               <label className="label">Password</label>
               <div className="relative">
-                <input type={showPw ? 'text' : 'password'} className="input-field pr-12"
-                  placeholder="Min 8 characters" value={form.password}
-                  onChange={e => setForm({ ...form, password: e.target.value })} />
+                <input type={showPw ? 'text' : 'password'} className="input-field pr-12" placeholder="Min 8 characters"
+                  value={form.password} onChange={set('password')} />
                 <button type="button" onClick={() => setShowPw(!showPw)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1">
                   {showPw ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -97,17 +84,12 @@ export default function Register() {
             </div>
             <div>
               <label className="label">Confirm password</label>
-              <input type="password" className="input-field" placeholder="Repeat password"
-                value={form.confirm} onChange={e => setForm({ ...form, confirm: e.target.value })}
-                onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
+              <input type="password" className="input-field" placeholder="Repeat password" value={form.confirm}
+                onChange={set('confirm')} onKeyDown={e => e.key === 'Enter' && handleSubmit()} />
             </div>
             <button onClick={handleSubmit} disabled={loading}
               className="btn-primary w-full flex items-center justify-center gap-2 !py-3">
-              {loading ? (
-                <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              ) : (
-                <><UserPlus size={16} /> Create Account</>
-              )}
+              {loading ? 'Creating...' : <><UserPlus size={16} /> Create Account</>}
             </button>
           </div>
 
@@ -117,7 +99,7 @@ export default function Register() {
           </p>
         </div>
         <p className="text-center mt-6">
-          <Link href="/" className="text-sm text-gray-400 hover:text-gray-600 transition-colors">← Back to home</Link>
+          <Link href="/" className="text-sm text-gray-400 hover:text-gray-600">← Back to home</Link>
         </p>
       </div>
     </div>
