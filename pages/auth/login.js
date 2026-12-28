@@ -32,7 +32,8 @@ export default function Login() {
     const name = (u.user_metadata && u.user_metadata.name) || u.email.split('@')[0];
     const isAdmin = u.email === ADMIN_EMAIL;
     setSession({ id: u.id, name, email: u.email, role: isAdmin ? 'admin' : 'user', avatar: name[0].toUpperCase() });
-    router.push(isAdmin ? '/admin2' : '/dashboard');
+        const next = typeof router.query.next === 'string' ? router.query.next : '';
+    router.push(isAdmin ? '/admin2' : (next.startsWith('/') && !next.startsWith('//') ? next : '/dashboard'));
   };
 
   return (
