@@ -21,6 +21,7 @@ const NAV = [
   { href: '/admin2/notifications', label: 'Notifications', icon: Bell },
   { href: '/admin2/results', label: 'Results & Analytics', icon: BarChart2 },
   { href: '/admin2/logs', label: 'Activity Logs', icon: Activity },
+    { href: '/admin2/premium', label: 'Premium & Payments', icon: Shield },
 ];
 
 export default function AdminLayout({ children, title = 'Admin Panel' }) {
